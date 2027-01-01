@@ -1,0 +1,95 @@
+SNESticle Revive licensing notices
+====================================
+
+SNESticle Revive
+Copyright (c) 2022 Icer Addis (iaddis) - original SNESticle source
+Copyright (c) 2026 ReyFxck - SNESticleRevive fork and later work
+
+Project-authored SNESticleRevive changes are distributed under the GNU General
+Public License, version 3 or (at your option) any later version. See LICENSE.
+
+The current source tree does not include the former ZSNES-derived DSP-4 HLE.
+DSP-4 HLE implementation: Copyright (c) StackBlender LLC.
+Adapted from https://github.com/StackBlender/snes-dsp4 at revision
+3155961302d89b7af215d23f0089574ed1de896e, GPL-3.0-or-later.
+Original notices retained in src/snes/core/dsp4; the former independent test suite is archived in Git history.
+Revive changes: measured identity command, integer arithmetic optimization
+and bus integration. No original cartridge firmware is distributed.
+
+Super FX contribution
+---------------------
+
+Thanks to @yan00png for the contributed Super FX source reference and timing,
+shared-bus and buffered-transfer changes selectively adapted into Revive.
+The original notices and project GPLv3-or-later terms remain in place.
+
+Original SNESticle notice
+-------------------------
+
+The original recovered SNESticle source was released under the MIT License.
+That notice must remain with copies or substantial portions of that code:
+
+MIT License
+
+Copyright (c) 2022 Icer Addis
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+Third-party components
+----------------------
+
+Third-party code keeps its own copyright and license terms. In particular:
+
+- libxmp-lite under src/third_party/libxmp-lite/: MIT license.
+- upng under src/third_party/upng/: zlib license.
+- PS2SDK/ps2dev-derived components retain the notices in their source files.
+
+
+Development references
+----------------------
+
+The following projects are credited as development/reference material. They
+are not presented here as bundled third-party components merely by being
+listed in this section:
+
+- MesenCE (nesdev-org/MesenCE), GNU GPL v3: accuracy reference for SNES PPU
+  behavior, including Mode 4/5/6, offset-per-tile, SETINI, hi-res and
+  interlace behavior.
+- SNESticle Aurora (itsveenee/SNESticleAurora), by Vinícius Nunes
+  (@itsveenee), GNU GPL v2: PS2-oriented behavioral/comparison reference for
+  the same PPU work and for PS2-side mouse/input integration research.
+  SNESticle Revive uses its own independently implemented SNES Mouse/Super
+  Scope protocol code, its own name/branding, and keeps the v1.1.1
+  implementation independently maintained.
+- ares (ares-emulator/ares), ISC: behavioral reference for the S-SMP/S-DSP
+  voice pipeline, including PMON ordering and analytical construction of the
+  Gaussian interpolation coefficient table; also used to cross-check Super
+  Scope / Konami Justifier serial behavior, gun selection, CRT-beam detection
+  timing and the 24-dot sensor offset.
+- snes_spc / SPC_DSP by Shay Green (as carried by bsnes), LGPL 2.1 or later:
+  independent accuracy cross-check for the four-tap Gaussian interpolation,
+  its 16-bit intermediate wrap, saturation and forced-even output. No source
+  from this module is bundled by merely listing it as a reference here.
+- Snes9x / Snes9x2002 / Snes9x2010: ROM-loader and cartridge-map
+  behavior reference for historical copier interleave formats and uncommon
+  LoROM PCB layouts, including Type-2 and Wanderers from Ys NoMAD1 decode.
+  The Revive implementation is independent.
+
+This NOTICE supplements LICENSE; it does not replace any per-file or
+third-party license notice.

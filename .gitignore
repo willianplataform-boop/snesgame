@@ -1,0 +1,18 @@
+build/
+refs/
+logs/
+*.o
+*.elf
+*.log
+*.tar.gz
+build/
+*.o
+*.elf
+*.log
+*.bak*
+__pycache__/
+
+# Local lab data (keep private ROMs/BIOS/checkpoints outside the checkout)
+/.lab-private/
+# Local PS2DEV environment
+.ps2dev-env
