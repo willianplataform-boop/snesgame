@@ -1,0 +1,1064 @@
+diff --git a/src/common/base/pathext.cpp b/src/common/base/pathext.cpp
+index 3a45e00..ca1de46 100644
+--- a/src/common/base/pathext.cpp
++++ b/src/common/base/pathext.cpp
+@@ -9,7 +9,7 @@
+ #include "pathext.h"
+ 
+ #define PATHEXT_SIZE 		  (8)
+-#define PATHEXT_MAXEXTENSIONS (16)
++#define PATHEXT_MAXEXTENSIONS (24)
+ 
+ typedef struct
+ {
+diff --git a/src/platform/ps2/system/mainloop_init.cpp b/src/platform/ps2/system/mainloop_init.cpp
+index 64754ea..b12803c 100644
+--- a/src/platform/ps2/system/mainloop_init.cpp
++++ b/src/platform/ps2/system/mainloop_init.cpp
+@@ -242,6 +242,12 @@ NULL
+ char *MainGetBootDir();
+ char *MainGetBootPath();
+ 
++Bool MainLoopAutoBootGame(void);
++
++#include "mainloop_telemetry.h"
++#include "i18n.h"
++extern Bool g_MainLoopQuietBoot;
++
+ Bool MainLoopInit()
+ {
+     #if PROF_ENABLED
+@@ -329,11 +335,19 @@ Bool MainLoopInit()
+     BgmSetVolume(0);
+     BootMark("[SAFE] saved settings/audio disabled");
+ #else
++    I18nSetLanguage(I18N_PORTUGUESE_BR);
+     if (mcret >= 0) VideoSettingsLoad();
+     /* Do not start MX4SIO merely because its toggle was saved. The browser
+        starts it on explicit mass-device access; config reads remain passive. */
+     BootMark("[CFG] state settings...");
+-    if (mcret >= 0) MainLoopStateSettingsLoad();
++    /* modo de video e opcoes do Quick Access sao mantidos.
++       Save state usa o destino automatico (pendrive/MC do jogo). */
++    BgmSetVolume(0);
++    MainLoopFPSSetMode(0);
++    g_GskScanlines = 0;
++    g_GskDispOffX = 0;
++    g_GskDispOffY = 0;
++    MassStorageSetEnabled(1);
+ #endif
+     BootMark("[VID] apply mode...");
+     if (g_GskVideoMode != GSK_GetActiveVideoMode() ||
+@@ -383,7 +397,7 @@ _AudMix = new AudMixBuffer(32000, TRUE);
+ 	{
+ 		int base  = TestVRstart();
+ 		int guard = 1500;            /* 1500 * 1ms = 1.5s hard ceiling */
+-		while ((TestVRstart() - base) < 60 && guard-- > 0)
++		while ((TestVRstart() - base) < 4 && guard-- > 0)
+ 			usleep(1000);
+ 	}
+ // create textures in main ram
+@@ -409,6 +423,7 @@ TextureUpload(&_OutTex, _fbTexture[0]->GetLinePtr(0));
+ 	_pSnes->Reset();
+ 
+ 	_pSnesRom = new SnesRom();
++	PathExtAdd(MAINLOOP_ENTRYTYPE_SNESROM, (char *)"snes");
+ 	for (Uint32 iExt=0; iExt < _pSnesRom->GetNumExts(); iExt++)
+ 	{
+ 		PathExtAdd(MAINLOOP_ENTRYTYPE_SNESROM, _pSnesRom->GetExtName(iExt));
+@@ -494,10 +509,12 @@ TextureUpload(&_OutTex, _fbTexture[0]->GetLinePtr(0));
+ 
+ 	// load snes palette (not in recovery)
+ #if !PS2_BOOT_RECOVERY
+-        if (mcret >= 0) _MainLoopLoadSnesPalette("mc0:/SNESticle/default.snpal");
++        
+ #endif
+ 	// load rom
+-        _MainLoopExecuteFile(_pRomFile, TRUE);
++        MainLoopAutoBootGame();
++        /* terminou o boot: se o jogo nao abriu, o menu volta a aparecer */
++        g_MainLoopQuietBoot = FALSE;
+         _bMenu = _pSystem ? FALSE : TRUE;
+         if (_MainLoop_bAudioReady)
+         {
+diff --git a/src/platform/ps2/system/mainloop_input.cpp b/src/platform/ps2/system/mainloop_input.cpp
+index bfb8587..1cd1466 100644
+--- a/src/platform/ps2/system/mainloop_input.cpp
++++ b/src/platform/ps2/system/mainloop_input.cpp
+@@ -14,6 +14,11 @@
+ #include "mainloop_iop.h"
+ #include "mainloop_menu.h"
+ #include "mainloop_state.h"
++#include "uiVideo.h"
++#include "i18n.h"
++#include "audmixbuffer.h"
++#include "mainloop_quick.h"
++#include "texture.h"
+ #include "mainloop_ui.h"
+ #include "mainloop_shared.h"
+ #include "mainloop.h"
+@@ -281,398 +286,134 @@ Uint16 _MainLoopInput(Uint32 pad)
+ static void _MainLoopQuickStateAction(Bool bSave)
+ {
+ 	Bool bOK;
+-
+-	/* The first quick-save opens the isolated destination chooser. Its
+-	   selection callback remembers the target, performs this pending save
+-	   and closes back to the game; later L2+X presses save directly. */
+-	if (bSave && !MainLoopStateHasDeviceChoice())
+-	{
+-		_MainLoopStateDevicePromptOpen();
+-		return;
+-	}
+-
+-	if (_MainLoop_bAudioReady)
+-	{
+-		Aud_Setvol(0);
+-	}
+-
+-	MainLoopInfoPrintf(
+-		1,
+-		bSave ? "Saving state slot %d..." : "Loading state slot %d...",
+-		(int)MainLoopStateGetSlot() + 1
+-	);
+-
++	if (!_pSystem) return;
++	if (_MainLoop_bAudioReady) Aud_Setvol(0);
++	MainLoopInfoPrintf(1, "%s", bSave ? QuickTr("Saving state...", "Salvando...", "Guardando...")
++	                           : QuickTr("Loading state...", "Carregando...", "Cargando..."));
+ 	bOK = bSave ? _MainLoopSaveState() : _MainLoopLoadState();
++	if (_MainLoop_bAudioReady) Aud_Setvol(0x3FFF);
++	MainLoopStatusPrintf(bOK ? 90 : 180, "%s", MainLoopStateGetLastMessage());
++}
+ 
+-	if (bSave && !bOK && MainLoopStateGetUnformattedCard() >= 0)
+-	{
+-		Int32 iPort = MainLoopStateGetUnformattedCard();
+ 
+-		if (_MainLoop_bAudioReady)
+-		{
+-			Aud_Setvol(0x3FFF);
+-		}
+-		_MainLoopMemCardFormatPromptOpen(
+-			iPort,
+-			MAINLOOP_MEMCARDFORMAT_STATE_SAVE
+-		);
+-		return;
+-	}
++static Bool s_QuickDirty = FALSE;
+ 
+-	if (_MainLoop_bAudioReady)
++static void _QuickClose()
++{
++	/* grava as opcoes uma vez so, ao fechar o menu */
++	if (s_QuickDirty)
+ 	{
+-		Aud_Setvol(0x3FFF);
++		VideoSettingsSave();
++		s_QuickDirty = FALSE;
+ 	}
+-
+-	MainLoopStatusPrintf(
+-		bOK ? 90 : 180,
+-		"%s",
+-		MainLoopStateGetLastMessage()
+-	);
++	_MenuEnable(FALSE);
++	_MainLoopInputSuppressUntilRelease();
+ }
+ 
+-void _MainLoopInputProcess(Uint32 buttons)
++static void _QuickToggleVideo()
+ {
+-	static Uint32 lastbuttons= ~0;
+-	static Uint32 repeat=0;
+-	static Uint32 repeatRate=0;
+-	static int _MenuTriggerTimeout[2] = {0,0};
+-	static Bool bStateHotkeyHeld = FALSE;
+-	Uint32 trigger;
+-
+-	if (_MainLoop_bSuppressGameInputUntilRelease &&
+-	    !(buttons & (PAD_UP | PAD_DOWN | PAD_LEFT | PAD_RIGHT |
+-	                 PAD_CROSS | PAD_CIRCLE | PAD_START)))
++	const int old = g_GskVideoMode;
++	g_GskVideoMode = (old == GSK_VIDMODE_1080I) ? GSK_VIDMODE_480I : GSK_VIDMODE_1080I;
++	if (!MainLoopReinitVideo())
+ 	{
+-		_MainLoop_bSuppressGameInputUntilRelease = FALSE;
+-	}
+-
+-	if (!(buttons & MENU_REPEATBUTTONS))
+-	{
+-		repeat = 0;
+-		repeatRate = 0;
+-	}
+-	else
+-	{
+-		repeat++;
+-		if (repeat > MENU_REPEAT_DELAY)
+-		{
+-			repeatRate++;
+-			if (repeatRate >= MENU_REPEAT_RATE)
+-			{
+-				repeatRate = 0;
+-				lastbuttons &= ~MENU_REPEATBUTTONS;
+-			}
+-		}
++		g_GskVideoMode = old;
++		MainLoopReinitVideo();
++		return;
+ 	}
++	VideoSettingsSave();
++}
+ 
+-	trigger = ((buttons ^ lastbuttons) & buttons);
+-	lastbuttons = buttons;
+-
+-        if ((buttons & (PAD_L1 | PAD_L2 | PAD_R1 | PAD_R2 |
+-                    PAD_START | PAD_SELECT)) ==
+-        (PAD_L1 | PAD_L2 | PAD_R1 | PAD_R2 |
+-         PAD_START | PAD_SELECT))
+-    {
+-        MainLoopRequestSystemAction(MAINLOOP_SYSTEM_BROWSER);
+-        return;
+-    }
+-	if (!(buttons & PAD_L2) ||
+-	    !(buttons & (PAD_CROSS | PAD_CIRCLE)))
++/* Ajusta a opcao selecionada; dir = -1 ou +1. Aplica na hora. */
++static void _QuickChange(int dir)
++{
++	switch (g_QuickSel)
+ 	{
+-		bStateHotkeyHeld = FALSE;
+-	}
+-
+-	/* Release-build quick states, matching the recovered iaddis controls:
+-	     L2 + Cross  = save
+-	     L2 + Circle = load
+-	   L2+R2 remains exclusively the menu/SRAM shortcut below.  The latch
+-	   prevents the menu's key-repeat logic from writing a state repeatedly
+-	   when the combination is held. */
+-	if (!_bMenu &&
+-	    !bStateHotkeyHeld &&
+-	    (buttons & PAD_L2) &&
+-	    !(buttons & PAD_R2))
++	case QUICK_WIDE:
++		GSK_SetWidescreen(!g_GskWidescreen);
++		break;
++	case QUICK_FILTER:
++		g_GskTextureFilter = !g_GskTextureFilter;
++		TextureSetFilter(&_OutTex, g_GskTextureFilter);
++		break;
++	case QUICK_OVERSCAN:
++		GSK_SetOverscan(g_GskOverscan + dir * 5);
++		break;
++	case QUICK_VOLUME:
+ 	{
+-		Bool bSaveTrigger =
+-			(buttons & PAD_CROSS) &&
+-			(trigger & (PAD_L2 | PAD_CROSS));
+-		Bool bLoadTrigger =
+-			(buttons & PAD_CIRCLE) &&
+-			(trigger & (PAD_L2 | PAD_CIRCLE));
+-
+-		if (bSaveTrigger || bLoadTrigger)
+-		{
+-			bStateHotkeyHeld = TRUE;
+-			_MenuTriggerTimeout[0] = 0;
+-			_MenuTriggerTimeout[1] = 0;
+-			_MainLoopQuickStateAction(bSaveTrigger);
+-			return;
+-		}
++		int v = AudMixGameGetVolume() + dir * 10;
++		if (v < 0) v = 0;
++		if (v > 100) v = 100;
++		AudMixGameSetVolume(v);
++		break;
+ 	}
+-
+-	/* The one-time destination prompt is intentionally isolated from the
+-	   regular L1/R1 menu ring and from the L2+R2 SRAM shortcut. */
+-	if (_bMenu &&
+-	    _MainLoop_pScreen == (CScreen *)_MainLoop_pStateDeviceScreen)
++	case QUICK_LANGUAGE:
+ 	{
+-		if (trigger & (PAD_CIRCLE | PAD_TRIANGLE))
+-		{
+-			_MainLoopStateDevicePromptCancel();
+-		}
+-		else
+-		{
+-			_MainLoop_pStateDeviceScreen->Input(buttons, trigger);
+-		}
+-		return;
++		/* so portugues, ingles e espanhol */
++		static const Int32 order[3] = { I18N_PORTUGUESE_BR, I18N_ENGLISH, I18N_SPANISH };
++		int i = 0;
++		while (i < 2 && order[i] != I18nGetLanguage()) i++;
++		I18nSetLanguage(order[(i + dir + 3) % 3]);
++		break;
+ 	}
+-
+-	if (_bMenu &&
+-	    _MainLoop_pScreen ==
+-	            (CScreen *)_MainLoop_pMemCardFormatScreen)
+-	{
+-		if (trigger & (PAD_CIRCLE | PAD_TRIANGLE))
+-		{
+-			_MainLoopMemCardFormatPromptCancel();
+-		}
+-		else
+-		{
+-			_MainLoop_pMemCardFormatScreen->Input(buttons, trigger);
+-		}
++	default:
+ 		return;
+ 	}
++	s_QuickDirty = TRUE;
++}
+ 
+-	/* Diagnóstico contínuo/ao vivo: captura automática periódica enquanto joga.
+-	   Não requer input do usuário - o sistema monitora gargalos em tempo real. */
+-
+-    #ifdef DEBUG // CODE_DEBUG
+-	if (trigger & PAD_L2)
+-	{
+-        if (_WavFile.IsOpen())
+-        {
+-            _WavFile.Close();
+-            printf("WavOut Closed\n");
+-        } else
+-        {
+-        /*
+-            if (!_WavFile.Open(_pSnesWavFileName, 32000, 16, 2))
+-            {
+-                 printf("WavOut Open\n");
+-            }
+-            */
+-            if (!_WavFile.Open(_pSnesWavFileName, 48000, 16, 2))
+-            {
+-                 printf("WavOut Open\n");
+-            }
+-
+-        }
+-	}
+-    #endif
+-
+-    #ifdef DEBUG // CODE_DEBUG
+-	if (buttons & PAD_L2)
+-	{
+-        if (trigger&PAD_TRIANGLE)
+-		{
+-            _MainLoop_uDebugDisplay++;
+-            _MainLoop_uDebugDisplay&=3;
+-		}
+-
+-        if (trigger&PAD_L3)
+-		{
+-
+-	        // stop recording if we are recording
+-	        if (s_pMovieClip->IsRecording())
+-	        {
+-	            printf("Movie: Record End\n");
+-	            s_pMovieClip->RecordEnd();
+-	        } else
+-	        // stop playing if we are playing
+-	        if (s_pMovieClip->IsPlaying())
+-	        {
+-	            printf("Movie: Play End\n");
+-	            s_pMovieClip->PlayEnd();
+-	        } else
+-
+-	        if (_pSystem)
+-	        {
+-	            s_pMovieClip->RecordBegin(_pSystem);
+-	            printf("Movie: Record Begin\n");
+-	        }
+-		}
++/* Unicos comandos: L2+R2 menu, L2+Quadrado salva, L2+Bola carrega. */
++void _MainLoopInputProcess(Uint32 buttons)
++{
++	static Uint32 lastbuttons = ~0;
++	const Uint32 trigger = (buttons ^ lastbuttons) & buttons;
++	lastbuttons = buttons;
+ 
+-        if (trigger&PAD_R3)
+-		{
+-	        // stop recording if we are recording
+-	        if (s_pMovieClip->IsRecording())
+-	        {
+-	            printf("Movie: Record End\n");
+-	            s_pMovieClip->RecordEnd();
+-	        }
+-
+-	        // stop playing if we are playing
+-	        if (s_pMovieClip->IsPlaying())
+-	        {
+-	            printf("Movie: Play End\n");
+-	            s_pMovieClip->PlayEnd();
+-	        }
+-	        if (_pSystem)
+-	        {
+-	            s_pMovieClip->PlayBegin(_pSystem);
+-	            printf("Movie: Play Begin\n");
+-	        }
+-		}
++	if (_MainLoop_bSuppressGameInputUntilRelease &&
++	    !(buttons & (PAD_UP | PAD_DOWN | PAD_LEFT | PAD_RIGHT | PAD_SQUARE |
++	                 PAD_CROSS | PAD_CIRCLE | PAD_START)))
++		_MainLoop_bSuppressGameInputUntilRelease = FALSE;
+ 
+-    }
++	if (!_pSystem) return;
+ 
+-			/*
+-	if (buttons & PAD_R2)
++	if ((buttons & (PAD_L2 | PAD_R2)) == (PAD_L2 | PAD_R2))
+ 	{
+-		if (buttons & PAD_SQUARE)
+-		{
+-        if (trigger&PAD_LEFT)
+-			_ColorCalib.i_mul-=0.1f;
+-        if (trigger&PAD_RIGHT)
+-			_ColorCalib.i_mul+=0.1f;
+-        if (trigger&PAD_UP)
+-			_ColorCalib.i_add+=0.005f;
+-        if (trigger&PAD_DOWN)
+-			_ColorCalib.i_add-=0.005f;
+-		}
+-
+-		if (buttons & PAD_CROSS)
++		if (trigger & (PAD_L2 | PAD_R2))
+ 		{
+-        if (trigger&PAD_LEFT)
+-			_ColorCalib.q_mul-=0.01f;
+-        if (trigger&PAD_RIGHT)
+-			_ColorCalib.q_mul+=0.01f;
+-        if (trigger&PAD_UP)
+-			_ColorCalib.q_add+=0.005f;
+-        if (trigger&PAD_DOWN)
+-			_ColorCalib.q_add-=0.005f;
++			if (_bMenu) _QuickClose();
++			else { g_QuickSel = 0; _MenuEnable(TRUE); }
+ 		}
+-
+-		if (buttons & PAD_CIRCLE)
+-		{
+-        if (trigger&PAD_LEFT)
+-			_ColorCalib.y_mul-=0.01f;
+-        if (trigger&PAD_RIGHT)
+-			_ColorCalib.y_mul+=0.01f;
+-        if (trigger&PAD_UP)
+-			_ColorCalib.y_add+=0.005f;
+-        if (trigger&PAD_DOWN)
+-			_ColorCalib.y_add-=0.005f;
+-		}
+-
+-		SNPPUBlendGS::ColorCalibrate(&_ColorCalib);
+-    }
+-
+-			  */
+-
+-    #endif
+-
+-	if (trigger & PAD_L2)
+-	{
+-		_MenuTriggerTimeout[0]=5;
+-	}
+-
+-	if (trigger & PAD_R2)
+-	{
+-		_MenuTriggerTimeout[1]=5;
++		return;
+ 	}
+ 
+-	if (_MenuTriggerTimeout[0] > 0)
++	if (!_bMenu)
+ 	{
+-		if (trigger & PAD_R2)
++		if (buttons & PAD_L2)
+ 		{
+-			_MenuTriggerTimeout[0] = 0;
+-			 // toggle menu
+-			 _MenuEnable(!_bMenu);
+-			 return;
++			if (trigger & PAD_SQUARE) _MainLoopQuickStateAction(TRUE);
++			else if (trigger & PAD_CIRCLE) _MainLoopQuickStateAction(FALSE);
+ 		}
+-		_MenuTriggerTimeout[0]--;
++		return;
+ 	}
+ 
+-	if (_MenuTriggerTimeout[1] > 0)
+-	{
+-		if (trigger & PAD_L2)
+-		{
+-			_MenuTriggerTimeout[1] = 0;
+-			 // toggle menu
+-			 _MenuEnable(!_bMenu);
+-			 return;
+-		}
+-		_MenuTriggerTimeout[1]--;
+-	}
++	if (trigger & PAD_UP)   g_QuickSel = (g_QuickSel + QUICK_COUNT - 1) % QUICK_COUNT;
++	if (trigger & PAD_DOWN) g_QuickSel = (g_QuickSel + 1) % QUICK_COUNT;
+ 
+-	if (_bMenu)
++	if (trigger & PAD_CIRCLE)
++		_QuickClose();
++	else if (g_QuickSel == QUICK_SAVE || g_QuickSel == QUICK_LOAD)
+ 	{
+-		if (_MainLoop_pScreen)
++		if (trigger & PAD_CROSS)
+ 		{
+-		    /* Keep the old tools screen out of the normal L1/R1 screen ring.
+-		       At the browser root, Select toggles System / Tools.  Inside an
+-		       actual directory, Select is still owned by CBrowserScreen and
+-		       opens the existing copy/paste/delete file submenu. */
+-		    if (_MainLoop_pScreen == (CScreen *)_MainLoop_pMenuScreen)
+-		    {
+-		        if (trigger & PAD_SELECT)
+-		        {
+-		            _MainLoop_pBrowserScreen->RefreshRootDevices();
+-		            _MainLoopSetScreen((CScreen *)_MainLoop_pBrowserScreen);
+-		        }
+-		        else
+-		        {
+-		            _MainLoop_pMenuScreen->Input(buttons, trigger);
+-		        }
+-		        return;
+-		    }
+-
+-		    if (_MainLoop_pScreen == (CScreen *)_MainLoop_pBrowserScreen &&
+-		        _MainLoop_pBrowserScreen->IsRoot() &&
+-		        (trigger & PAD_SELECT))
+-		    {
+-		        _MainLoopSetScreen((CScreen *)_MainLoop_pMenuScreen);
+-		        return;
+-		    }
+-
+-		    if (_MainLoop_pScreen ==
+-		            (CScreen *)_MainLoop_pStateBrowserScreen &&
+-		        ((trigger & PAD_L1) ||
+-		         ((trigger & PAD_TRIANGLE) &&
+-		          _MainLoop_pStateBrowserScreen->IsStateManagerTop())))
+-		    {
+-		        _MainLoopStateMenuRefresh();
+-		        _MainLoopSetScreen((CScreen *)_MainLoop_pStateScreen);
+-		        return;
+-		    }
+-
+-		    /* L1 / R1 cycle through the normal runtime screens only:
+-		       Browser -> State Manager -> Network -> Log -> Video Config.
+-		       System / Tools is intentionally Select-only at browser root. */
+-		    if (trigger & PAD_R1)
+-		    {
+-		        _MainLoopCycleScreen(+1);
+-		    } else
+-		    if (trigger & PAD_L1)
+-		    {
+-		        _MainLoopCycleScreen(-1);
+-		    } else
+-		    {
+-		        _MainLoop_pScreen->Input(buttons, trigger);
+-		    }
++			const Bool bSave = g_QuickSel == QUICK_SAVE;
++			_QuickClose();
++			_MainLoopQuickStateAction(bSave);
+ 		}
+-
+ 	}
+-	else
++	else if (trigger & (PAD_CROSS | PAD_LEFT | PAD_RIGHT))
+ 	{
+-
+-		if (buttons & PAD_L2)
+-		{
+-			if (trigger & PAD_SELECT)
+-			{
+-				_MainLoop_BlackScreen^=1;
+-			}
+-		}
+-
++		if (g_QuickSel == QUICK_VIDEO)
++			_QuickToggleVideo();
++		else
++			_QuickChange((trigger & PAD_LEFT) ? -1 : 1);
+ 	}
+ }
+diff --git a/src/platform/ps2/system/mainloop_load.cpp b/src/platform/ps2/system/mainloop_load.cpp
+index 6def147..09845ce 100644
+--- a/src/platform/ps2/system/mainloop_load.cpp
++++ b/src/platform/ps2/system/mainloop_load.cpp
+@@ -4,6 +4,7 @@
+  * Implements mainloop load behavior for the PlayStation 2 application runtime.
+  */
+ 
++#include <unistd.h>
+ #include <string.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+@@ -247,6 +248,217 @@ void _MainLoopUnloadRom()
+ 	_fbTexture[1]->Clear();
+ }
+ 
++Bool _MainLoopExecuteFile(const char *pFileName, Bool bLoadSRAM);
++
++/* ---- Auto-boot de jogo unico -------------------------------------------
++   1) ROM anexada no fim do proprio ELF:  [elf][rom][u32 LE tamanho]["SNESGAME"]
++   2) senao, GAME.SMC / GAME.SFC ao lado do ELF. */
++extern "C" int UsbBdmLoadEmbeddedIrx(void);
++extern "C" int UsbBdmIsLoaded(void);
++extern "C" int Mx4sioIsEnabled(void);
++extern "C" int Mx4sioIsLoaded(void);
++extern "C" int Mx4sioLoadIfEnabled(void);
++extern "C" int MmceLoadEmbeddedIrx(void);
++extern "C" void MmceSupportSetEnabled(int enabled);
++extern "C" void HddSupportSetEnabled(int enabled);
++extern "C" void Mx4sioSetEnabled(int enabled);
++extern "C" int HddLoadEmbeddedIrx(void);
++extern "C" int CdfsLoadEmbeddedIrx(void);
++char *MainGetBootDir();
++char *MainGetBootPath();
++
++static char s_AutoRomName[1024];
++static char s_AutoElfPath[1024];
++static int  s_AutoRomOffset;
++static int  s_AutoRomSize;
++static Bool s_AutoIsNes;
++
++static int _AutoOpen(const char *path)
++{
++    char mapped[1024];
++    if (HddMapPath(path, mapped, sizeof(mapped)) == 1) path = mapped;
++    int fd = fileXioOpen(path, FIO_O_RDONLY, 0);
++    if (fd < 0 && !strncmp(path, "host:", 5))
++    {
++        char uri[1024];
++        if (MainBuildHostIOPath(path, uri, sizeof(uri)))
++            fd = fileXioOpen(uri, FIO_O_RDONLY, 0);
++    }
++    return fd;
++}
++
++static int _AutoReadEmbedded(Uint8 *pBuffer, int nMax)
++{
++    if (s_AutoRomSize > nMax) return -1;
++    int fd = _AutoOpen(s_AutoElfPath);
++    if (fd < 0) return fd;
++    int total = 0;
++    if (fileXioLseek(fd, s_AutoRomOffset, SEEK_SET) == s_AutoRomOffset)
++    {
++        while (total < s_AutoRomSize)
++        {
++            int n = fileXioRead(fd, pBuffer + total, s_AutoRomSize - total);
++            if (n <= 0) break;
++            total += n;
++        }
++    }
++    fileXioClose(fd);
++    return total == s_AutoRomSize ? total : -1;
++}
++
++static void _AutoPrepareDevice(const char *path)
++{
++    if (!strncmp(path, "mass", 4))
++    {
++        if (!UsbBdmIsLoaded()) UsbBdmLoadEmbeddedIrx();
++        if (Mx4sioIsEnabled() && !Mx4sioIsLoaded()) Mx4sioLoadIfEnabled();
++    }
++    else if (!strncmp(path, "mmce", 4)) { MmceSupportSetEnabled(1); MmceLoadEmbeddedIrx(); }
++    else if (!strncmp(path, "hdd", 3) || !strncmp(path, "pfs", 3)) { HddSupportSetEnabled(1); HddLoadEmbeddedIrx(); }
++    else if (!strncmp(path, "cd", 2)) CdfsLoadEmbeddedIrx();
++}
++
++static Bool _AutoFindTrailer(const char *elf)
++{
++    int fd = _AutoOpen(elf);
++    if (fd < 0) return FALSE;
++    Uint8 t[12];
++    Bool found = FALSE;
++    int end = fileXioLseek(fd, 0, SEEK_END);
++    if (end > 12 && fileXioLseek(fd, end - 12, SEEK_SET) == end - 12 &&
++        fileXioRead(fd, t, 12) == 12 && !memcmp(t + 4, "SNESGAME", 8))
++    {
++        int size = t[0] | (t[1] << 8) | (t[2] << 16) | (t[3] << 24);
++        if (size > 0 && size <= end - 12)
++        {
++            s_AutoRomSize = size;
++            s_AutoRomOffset = end - 12 - size;
++            Uint8 h[4];
++            s_AutoIsNes = fileXioLseek(fd, s_AutoRomOffset, SEEK_SET) == s_AutoRomOffset &&
++                          fileXioRead(fd, h, 4) == 4 && !memcmp(h, "NES\x1a", 4);
++            found = TRUE;
++        }
++    }
++    fileXioClose(fd);
++    return found;
++}
++
++static Bool _AutoIsRom(const char *name)
++{
++    static const char *exts[] = { ".nes", ".fds", ".smc", ".sfc", ".snes", ".swc", ".fig", ".zip" };
++    const char *dot = strrchr(name, '.');
++    if (!dot || name[0] == '.') return FALSE;
++    for (int i = 0; i < 8; i++)
++        if (!strcasecmp(dot, exts[i])) return TRUE;
++    return FALSE;
++}
++
++/* Escolhe a ROM da pasta: a de mesmo nome do ELF; senao, a unica existente.
++   Com varias e nenhuma igual, abre o navegador nessa pasta. */
++static Bool _AutoScanFolder(const char *dir, const char *elf)
++{
++    const char *base = strrchr(elf, '/');
++    if (!base) base = strrchr(elf, '\\');
++    if (!base) base = strrchr(elf, ':');
++    base = base ? base + 1 : elf;
++    const char *baseDot = strrchr(base, '.');
++    size_t baseLen = baseDot ? (size_t)(baseDot - base) : strlen(base);
++
++    char mapped[1024];
++    const char *open = dir;
++    if (HddMapPath(dir, mapped, sizeof(mapped)) == 1) open = mapped;
++    int fd = fileXioDopen(open);
++    if (fd < 0) return FALSE;
++
++    iox_dirent_t ent;
++    char pick[256] = "";
++    int count = 0;
++    Bool match = FALSE;
++    while (fileXioDread(fd, &ent) > 0)
++    {
++        ent.name[sizeof(ent.name) - 1] = 0;
++        if (FIO_S_ISDIR(ent.stat.mode) || !_AutoIsRom(ent.name)) continue;
++        count++;
++        const char *dot = strrchr(ent.name, '.');
++        if ((size_t)(dot - ent.name) == baseLen && !strncasecmp(ent.name, base, baseLen))
++        {
++            snprintf(pick, sizeof(pick), "%s", ent.name);
++            match = TRUE;
++            break;
++        }
++        if (count == 1 || strcasecmp(ent.name, pick) < 0)
++            snprintf(pick, sizeof(pick), "%s", ent.name);
++    }
++    fileXioDclose(fd);
++
++    if (!count) return FALSE;
++    (void)match;
++
++    size_t len = strlen(dir);
++    const char *sep = (len && (dir[len-1] == ':' || dir[len-1] == '/' || dir[len-1] == '\\')) ? "" : "/";
++    char rom[1024];
++    snprintf(rom, sizeof(rom), "%s%s%s", dir, sep, pick);
++    return _MainLoopExecuteFile(rom, TRUE);
++}
++
++Bool MainLoopAutoBootGame(void)
++{
++    const char *dir = MainGetBootDir();
++    const char *elf = MainGetBootPath();
++    char elfPath[1024];
++
++    /* discos: o caminho de boot vem como cdrom0:, o driver usado aqui e cdfs: */
++    if (!strncmp(elf, "cdrom", 5))
++    {
++        CdfsLoadEmbeddedIrx();
++        /* o drive pode demorar a ficar pronto */
++        for (int i = 0; i < 30; i++)
++        {
++            if (_AutoScanFolder("cdfs:/", elf)) return TRUE;
++            usleep(100000);
++        }
++        return FALSE;
++    }
++
++    snprintf(elfPath, sizeof(elfPath), "%s", elf);
++    _AutoPrepareDevice(elfPath);
++
++    /* USB pode demorar a enumerar: espera ate ~5s o ELF aparecer */
++    for (int i = 0; i < 50; i++)
++    {
++        int fd = _AutoOpen(elfPath);
++        if (fd >= 0) { fileXioClose(fd); break; }
++        if (strncmp(elfPath, "mass", 4) && strncmp(elfPath, "mmce", 4)) break;
++        /* nao apareceu no USB em 2s: pode ser MX4SIO (tambem usa massN:) */
++        if (i == 20 && !strncmp(elfPath, "mass", 4) && !Mx4sioIsLoaded())
++        {
++            Mx4sioSetEnabled(1);
++            Mx4sioLoadIfEnabled();
++        }
++        usleep(100000);
++    }
++
++    if (_AutoFindTrailer(elfPath))
++    {
++        snprintf(s_AutoElfPath, sizeof(s_AutoElfPath), "%s", elfPath);
++        /* nome virtual = nome do ELF + .smc (cada jogo tem seu proprio save) */
++        snprintf(s_AutoRomName, sizeof(s_AutoRomName) - 4, "%s", elfPath);
++        char *dot = strrchr(s_AutoRomName, '.');
++        if (dot && !strchr(dot, '/')) *dot = 0;
++        strcat(s_AutoRomName, s_AutoIsNes ? ".nes" : ".smc");
++        /* "mass:JOGO" -> "mass:/JOGO", para o nome do save nao levar "mass:" */
++        char *colon = strchr(s_AutoRomName, ':');
++        if (colon && !strchr(colon, '/'))
++        {
++            memmove(colon + 2, colon + 1, strlen(colon + 1) + 1);
++            colon[1] = '/';
++        }
++        return _MainLoopExecuteFile(s_AutoRomName, TRUE);
++    }
++
++    return _AutoScanFolder(dir, elfPath);
++}
++
+ Bool _MainLoopExecuteFile(const char *pFileName, Bool bLoadSRAM)
+ {
+ 	PathExtTypeE eType;
+@@ -342,7 +554,10 @@ Bool _MainLoopExecuteFile(const char *pFileName, Bool bLoadSRAM)
+ 	} else
+ 	{
+ 		// read as binary data
+-		nRomBytes = _MainLoopReadBinaryData(pBuffer, nBufferBytes, pFileName);
++		if (s_AutoRomName[0] && !strcmp(OriginalPath, s_AutoRomName))
++			nRomBytes = _AutoReadEmbedded(pBuffer, nBufferBytes);
++		else
++			nRomBytes = _MainLoopReadBinaryData(pBuffer, nBufferBytes, pFileName);
+ 	}
+ 
+ 	// was load successful?
+diff --git a/src/platform/ps2/system/mainloop_menu_runtime.cpp b/src/platform/ps2/system/mainloop_menu_runtime.cpp
+index 48fc47b..b22d8c6 100644
+--- a/src/platform/ps2/system/mainloop_menu_runtime.cpp
++++ b/src/platform/ps2/system/mainloop_menu_runtime.cpp
+@@ -4,6 +4,10 @@
+  * Implements mainloop menu runtime behavior for the PlayStation 2 application runtime.
+  */
+ 
++#include "gskit_backend.h"
++#include "i18n.h"
++#include "audmixbuffer.h"
++#include "mainloop_quick.h"
+ #include <stdio.h>
+ #include <string.h>
+ 
+@@ -57,10 +61,8 @@ static void _MenuSavePendingSRAM(void)
+ 
+ 	bSaved = _MainLoopSaveSRAM(TRUE);
+ 	BgmIOEnd();
+-	MainLoopStatusPrintf(
+-		bSaved ? 90 : 180,
+-		bSaved ? "SRAM saved." : "Error saving SRAM!"
+-	);
++	/* so avisa se falhar */
++	if (!bSaved) MainLoopStatusPrintf(180, "Error saving SRAM!");
+ }
+ 
+ void _MenuRuntimeUpdate(void)
+@@ -98,7 +100,7 @@ void _MenuEnable(Bool bEnable)
+ 			{
+ 				s_sramSavePending = TRUE;
+ 				s_sramSaveDelay = 2;
+-				MainLoopStatusPrintf(180, "Saving SRAM...");
++				
+ 			}
+ 		}
+ 		else
+@@ -123,45 +125,64 @@ void _MenuEnable(Bool bEnable)
+ 	}
+ }
+ 
++int g_QuickSel = QUICK_SAVE;
++
++const char *QuickTr(const char *en, const char *pt, const char *es)
++{
++	switch (I18nGetLanguage())
++	{
++	case I18N_PORTUGUESE_BR: return pt;
++	case I18N_SPANISH:       return es;
++	default:                 return en;
++	}
++}
++
++static void _QuickText(int y, const char *text)
++{
++	FontPuts(128 - FontGetStrWidth(text) / 2, y, text);
++}
++
+ void _MenuDraw()
+ {
+ 	FontSelect(0);
+-
+ 	PolyTexture(NULL);
+-    PolyBlend(TRUE);
++	PolyBlend(TRUE);
+ 
+-	// draw current screen
+-	if (_MainLoop_pScreen)
++	if (!_pSystem)
+ 	{
+-		_MainLoop_pScreen->Draw();
++		FontColor4f(1.0f, 1.0f, 1.0f, 1.0f);
++		_QuickText(106, QuickTr("No game found", "Jogo nao encontrado", "Juego no encontrado"));
++		return;
+ 	}
+ 
+-	/* Restore a distinct lower status area using the same dark teal as
+-	   the original iaddis title bars. Drawing it after the screen also
+-	   guarantees that a browser row can never paint over the footer. */
+-	const int footerY = 211;
+-	const int vy = 215;
+-	PolyTexture(NULL);
+-	PolyBlend(TRUE);
+-	PolyColor4f(0.0f, 0.2f, 0.2f, 0.9f);
+-	PolyRect(0, footerY, 256, 224 - footerY);
+-
+-	FontSelect(2);
+-	FontColor4f(0.2, 0.6f, 0.2f, 1.0f);
+-
+-    /* Status bar (green): compiler version on the left and app version
+-       right-aligned. Network details already live on the Host settings
+-       screen, so the redundant IP field no longer consumes this row. */
+-    FontPrintf(8, vy, "GCC%d.%d", __GNUC__, __GNUC_MINOR__);
+-
+-#ifdef APP_VERSION
+-    static const char *_AppVersionStr =
+-        "SNESticle Revive PS2 v" APP_VERSION;
+-#else
+-    static const char *_AppVersionStr = "SNESticle Revive PS2";
+-#endif
+-    FontPuts(256 - 16 - FontGetStrWidth(_AppVersionStr),
+-             vy, _AppVersionStr);
++	PolyColor4f(0.0f, 0.04f, 0.12f, 0.92f);
++	PolyRect(28, 34, 200, 156);
++	PolyColor4f(0.0f, 0.15f, 0.4f, 1.0f);
++	PolyRect(28, 34, 200, 18);
++	PolyColor4f(0.1f, 0.3f, 0.7f, 1.0f);
++	PolyRect(32, 56 + g_QuickSel * 16, 192, 15);
+ 
+ 	FontSelect(0);
++	FontColor4f(1.0f, 1.0f, 1.0f, 1.0f);
++	_QuickText(38, "Quick Access");
++
++	char row[QUICK_COUNT][48];
++	const char *on  = QuickTr("On", "Ligado", "Si");
++	const char *off = QuickTr("Off", "Desligado", "No");
++
++	snprintf(row[QUICK_SAVE], 48, "%s", QuickTr("Save State", "Salvar estado", "Guardar estado"));
++	snprintf(row[QUICK_LOAD], 48, "%s", QuickTr("Load State", "Carregar estado", "Cargar estado"));
++	snprintf(row[QUICK_VIDEO], 48, "%s: %s", QuickTr("Video Mode", "Modo de video", "Modo de video"),
++	         g_GskVideoMode == GSK_VIDMODE_1080I ? "1080i" : "480i");
++	snprintf(row[QUICK_WIDE], 48, "Widescreen: %s", g_GskWidescreen ? on : off);
++	snprintf(row[QUICK_FILTER], 48, "%s: %s", QuickTr("Filter", "Filtro", "Filtro"),
++	         g_GskTextureFilter ? "Smooth" : "Sharp");
++	snprintf(row[QUICK_OVERSCAN], 48, "Overscan: %d", g_GskOverscan);
++	snprintf(row[QUICK_VOLUME], 48, "%s: %d", QuickTr("Volume", "Volume", "Volumen"),
++	         AudMixGameGetVolume());
++	snprintf(row[QUICK_LANGUAGE], 48, "%s: %s", QuickTr("Language", "Idioma", "Idioma"),
++	         QuickTr("English", "Portugues (BR)", "Espanol"));
++
++	for (int i = 0; i < QUICK_COUNT; i++)
++		_QuickText(59 + i * 16, row[i]);
+ }
+diff --git a/src/platform/ps2/system/mainloop_process.cpp b/src/platform/ps2/system/mainloop_process.cpp
+index 34edd8c..9f81bb0 100644
+--- a/src/platform/ps2/system/mainloop_process.cpp
++++ b/src/platform/ps2/system/mainloop_process.cpp
+@@ -554,14 +554,6 @@ Bool MainLoopProcess()
+     /* Only normal, completed presentations count. Boot markers and nested
+        storage modals do not trigger discovery. Keep the first menu visible
+        for ~2 seconds before any optional BGM filesystem access. */
+-#if !PS2_BOOT_RECOVERY
+-    static unsigned menuPresented = 0;
+-    if (_bMenu && _MainLoop_bAudioReady)
+-    {
+-        if (menuPresented < 120) ++menuPresented;
+-        else BgmUpdate();
+-    }
+-#endif
+ 
+ #if SNES_TARGET_PROFILE
+     _MainLoopTargetProfileFinish(bSnesAtStart && _pSystem == _pSnes &&
+diff --git a/src/platform/ps2/system/mainloop_quick.h b/src/platform/ps2/system/mainloop_quick.h
+new file mode 100644
+index 0000000..525d595
+--- /dev/null
++++ b/src/platform/ps2/system/mainloop_quick.h
+@@ -0,0 +1,15 @@
++#ifndef MAINLOOP_QUICK_H
++#define MAINLOOP_QUICK_H
++
++enum
++{
++	QUICK_SAVE, QUICK_LOAD, QUICK_VIDEO, QUICK_WIDE, QUICK_FILTER,
++	QUICK_OVERSCAN, QUICK_VOLUME, QUICK_LANGUAGE, QUICK_COUNT
++};
++
++extern int g_QuickSel;
++
++/* texto do Quick Access no idioma atual */
++const char *QuickTr(const char *en, const char *pt, const char *es);
++
++#endif
+diff --git a/src/platform/ps2/system/mainloop_render.cpp b/src/platform/ps2/system/mainloop_render.cpp
+index dd5e5cb..fecb615 100644
+--- a/src/platform/ps2/system/mainloop_render.cpp
++++ b/src/platform/ps2/system/mainloop_render.cpp
+@@ -420,6 +420,9 @@ Uint32 _MainLoop_DiagVRBefore, _MainLoop_DiagVRAfter, _MainLoop_DiagFlipEnd;
+ #endif
+ #endif
+ 
++/* TRUE durante o boot: nada de log/menu na tela, so preto. */
++Bool g_MainLoopQuietBoot = TRUE;
++
+ void MainLoopRender()
+ {
+ #if SNDBG_LOG || SNES_TARGET_PROFILE
+@@ -580,7 +583,7 @@ void MainLoopRender()
+ 
+ 	/* Rendering may be nested inside a storage modal or boot marker.
+ 	   Never start BGM discovery here; only the outer process loop may do so. */
+-	if (_bMenu)
++	if (_bMenu && !g_MainLoopQuietBoot)
+ 	{
+ 		if (_MainLoop_ModalCount > 0) BgmServicePCM();
+ 		_MenuDraw();
+@@ -588,7 +591,7 @@ void MainLoopRender()
+ 
+ 	if (_MainLoop_ModalCount > 0)
+ 	{
+-		_MainLoopDrawModal();
++		if (!g_MainLoopQuietBoot) _MainLoopDrawModal();
+ 		_MainLoop_ModalCount--;
+ 	}
+ 	else
+diff --git a/src/platform/ps2/system/mainloop_ui.cpp b/src/platform/ps2/system/mainloop_ui.cpp
+index f7fc064..66d0701 100644
+--- a/src/platform/ps2/system/mainloop_ui.cpp
++++ b/src/platform/ps2/system/mainloop_ui.cpp
+@@ -18,6 +18,8 @@
+ #include "font.h"
+ #include "i18n.h"
+ 
++extern Bool g_MainLoopQuietBoot;
++
+ static void _MainLoopShowModal(Int32 Time, Bool bError,
+                                const Char *pFormat, va_list argptr)
+ {
+@@ -73,8 +75,13 @@ extern "C" void ScrPrintf(const Char *pFormat, ...)
+ 	if (_MainLoop_pLogScreen)
+ 		_MainLoop_pLogScreen->AddMessage(str);
+ 
+-	// render frame to display text
+-	MainLoopRender();
++	/* boot oculto: um unico quadro preto basta, sem esperar vsync a cada linha */
++	static Bool bCleared = FALSE;
++	if (!g_MainLoopQuietBoot || !bCleared)
++	{
++		bCleared = TRUE;
++		MainLoopRender();
++	}
+ }
+ 
+ /* ---- Boot import log -------------------------------------------------
