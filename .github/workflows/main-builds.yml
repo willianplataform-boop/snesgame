@@ -1,0 +1,240 @@
+name: Main Builds
+
+on:
+  push:
+    branches:
+      - main
+      - 'release/**'
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Cancel obsolete builds of the same branch.
+concurrency:
+  group: main-builds-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: PS2 build (${{ matrix.variant }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        include:
+          - variant: release
+            elf: SNESticle.elf
+          - variant: diag1
+            elf: SNESticle-diag1.elf
+          # Native 512-dot presentation experiment; Release keeps the compatible carrier.
+          - variant: diag1-hires
+            elf: SNESticle-diag1-hires.elf
+          - variant: diag2
+            elf: SNESticle-diag2.elf
+          # Separate native A/B artifact; never silently changes Release.
+          - variant: diag1-jit-cache
+            elf: SNESticle-diag1-jit-cache.elf
+          - variant: diag1-jit-rom-region
+            elf: SNESticle-diag1-jit-rom-region.elf
+          - variant: diag1-gsu-texture-ref
+            elf: SNESticle-diag1-gsu-texture-ref.elf
+          - variant: diag1-gsu-local-pc
+            elf: SNESticle-diag1-gsu-local-pc.elf
+    # Each variant has an independent, content-validated incremental cache.
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up tool paths
+        id: toolpaths
+        shell: bash
+        run: |
+          echo "PS2DEV=$HOME/.local/ps2dev" >> "$GITHUB_ENV"
+          echo "PS2SDK=$HOME/.local/ps2dev/ps2sdk" >> "$GITHUB_ENV"
+          echo "GSKIT=$HOME/.local/ps2dev/gsKit" >> "$GITHUB_ENV"
+          echo "PS2DEV_CACHE_DIR=$HOME/.cache/ps2dev" >> "$GITHUB_ENV"
+          echo "PS2_PACKER_SRC_DIR=$HOME/.cache/ps2dev/ps2-packer-src" >> "$GITHUB_ENV"
+          for directory in bin ee/bin iop/bin dvp/bin ps2sdk/bin; do
+            echo "$HOME/.local/ps2dev/$directory" >> "$GITHUB_PATH"
+          done
+
+      - name: Restore PS2DEV and packer cache
+        id: ps2cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.local/ps2dev
+            ~/.cache/ps2dev
+          key: ps2dev-ubuntu-24.04-v3
+          restore-keys: |
+            ps2dev-ubuntu-24.04-v2
+
+      - name: Prepare PS2DEV and packer only if missing
+        shell: bash
+        run: bash .github/ci/prepare-deps.sh ps2
+
+      # Save before building, so a failure or a later cancellation does
+      # not force all dependencies to be downloaded again on the next push.
+      - name: Save PS2DEV and packer cache
+        if: steps.ps2cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.local/ps2dev
+            ~/.cache/ps2dev
+          key: ps2dev-ubuntu-24.04-v3
+
+      - name: Set up compiler cache
+        shell: bash
+        run: |
+          if ! command -v ccache >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends ccache
+          fi
+          echo "CCACHE_DIR=$HOME/.cache/snesticle-ccache" >> "$GITHUB_ENV"
+          echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
+          echo "CCACHE_COMPILERCHECK=content" >> "$GITHUB_ENV"
+          echo "CCACHE_MAXSIZE=1G" >> "$GITHUB_ENV"
+          echo "COMPILER_LAUNCHER=ccache" >> "$GITHUB_ENV"
+
+      - name: Restore compiler cache
+        id: ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/snesticle-ccache
+          key: snesticle-ccache-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.variant }}-${{ github.sha }}
+          restore-keys: |
+            snesticle-ccache-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.variant }}-
+
+      - name: Restore incremental PS2 objects
+        id: objectcache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/snesticle-objects/${{ matrix.variant }}
+          key: snesticle-objects-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.variant }}-${{ github.sha }}
+          restore-keys: |
+            snesticle-objects-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.variant }}-
+
+      - name: Build and validate packed ELF
+        env:
+          CI_BUILD_JOBS: ${{ vars.CI_BUILD_JOBS }}
+          CI_GSU_OPT_LEVEL: ${{ vars.CI_GSU_OPT_LEVEL }}
+          CI_GSU_JIT: ${{ vars.CI_GSU_JIT }}
+          CI_GSU_JIT_WIDE: ${{ vars.CI_GSU_JIT_WIDE }}
+          CI_GSU_PLOT_SPANS: ${{ vars.CI_GSU_PLOT_SPANS }}
+          CI_GSU_MMI_STORE: ${{ vars.CI_GSU_MMI_STORE }}
+          CI_GSU_REGISTER_SPAN: ${{ vars.CI_GSU_REGISTER_SPAN }}
+          CI_VU0_SHADOW: ${{ vars.CI_VU0_SHADOW }}
+        shell: bash
+        run: |
+          export CI_OBJECT_CACHE_DIR="$HOME/.cache/snesticle-objects/${{ matrix.variant }}"
+          ccache --zero-stats
+          bash .github/ci/build-variant.sh "${{ matrix.variant }}"
+
+      - name: Prepare incremental object snapshot
+        id: object_snapshot
+        if: success() && steps.objectcache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        shell: bash
+        run: |
+          python3 .github/ci/object_cache.py save "build/ci-${{ matrix.variant }}" "$HOME/.cache/snesticle-objects/${{ matrix.variant }}"
+
+      - name: Save incremental PS2 objects
+        if: steps.object_snapshot.outcome == 'success'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/snesticle-objects/${{ matrix.variant }}
+          key: ${{ steps.objectcache.outputs.cache-primary-key }}
+
+      - name: Collect native SuperFX and PPU assembly
+        id: ee_report
+        continue-on-error: true
+        run: bash .github/ci/report_superfx_ee.sh "${{ matrix.variant }}"
+
+      - name: Upload native assembly report
+        if: steps.ee_report.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: Native-EE-${{ matrix.variant }}
+          path: ee-report/${{ matrix.variant }}/
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Compiler cache statistics
+        if: always()
+        run: ccache --show-stats
+
+      - name: Save compiler cache
+        if: success() && steps.ccache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/snesticle-ccache
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
+
+      - name: Verify deliverable
+        shell: bash
+        run: |
+          test "$(find artifacts -type f | wc -l)" -eq 1
+          test -s "artifacts/${{ matrix.elf }}"
+          file "artifacts/${{ matrix.elf }}" | grep -i ELF
+
+      - name: Upload packed ELF
+        uses: actions/upload-artifact@v4
+        with:
+          name: SNESticle-${{ matrix.variant }}
+          path: artifacts/${{ matrix.elf }}
+          if-no-files-found: error
+          retention-days: 30
+
+  release-plan:
+    name: Plan preview / expire nightly
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    outputs:
+      publish: ${{ steps.plan.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Expire only managed nightly after five main commits
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/ci/release-channel.sh plan
+
+  publish-preview:
+    name: Publish compiled preview / nightly
+    needs: [release-plan, build]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && (needs.release-plan.outputs.publish == 'preview' || needs.release-plan.outputs.publish == 'nightly')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: SNESticle-release
+          path: dist/release
+      - uses: actions/download-artifact@v4
+        with:
+          name: SNESticle-diag1
+          path: dist/diag1
+      - name: Publish only the compiled, verified ELF deliverables
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_MODE: ${{ needs.release-plan.outputs.publish }}
+        run: bash .github/ci/release-channel.sh publish "$RELEASE_MODE"
