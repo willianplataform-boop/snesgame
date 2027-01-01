@@ -1,1 +1,29 @@
-
+name: Compilar SNESGAME
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Baixar o SNESticle Revive e aplicar o patch
+        run: |
+          git init -q src
+          cd src
+          git fetch -q --depth 1 https://github.com/ReyFxck/SNESticleRevive f49738ff9908d38b54f76b6650a6ad1153939cc1
+          git checkout -q FETCH_HEAD
+          git apply --whitespace=nowarn ../autoboot.patch
+      - name: Compilar
+        run: |
+          export PS2DEV="$HOME/.local/ps2dev"
+          export PS2SDK="$PS2DEV/ps2sdk" GSKIT="$PS2DEV/gsKit"
+          export PS2DEV_CACHE_DIR="$HOME/.cache/ps2dev"
+          export PS2_PACKER_SRC_DIR="$PS2DEV_CACHE_DIR/ps2-packer-src"
+          export PATH="$PS2DEV/bin:$PS2DEV/ee/bin:$PS2DEV/iop/bin:$PS2DEV/dvp/bin:$PS2SDK/bin:$PATH"
+          cd src
+          bash .github/ci/prepare-deps.sh ps2
+          bash .github/ci/build-variant.sh release
+          cp artifacts/SNESticle.elf ../SNESGAME.ELF
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SNESGAME
+          path: SNESGAME.ELF
